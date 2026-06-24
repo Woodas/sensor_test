@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GH Sensor Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.3.4/mqtt.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Inter:wght@300;400;500&display=swap');
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #0d1117;
+      --surface:  #161b22;
+      --border:   #21262d;
+      --temp:     #ff6b35;
+      --humi:     #3b9eff;
+      --ok:       #3fb950;
+      --warn:     #f0883e;
+      --err:      #f85149;
+      --text:     #e6edf3;
+      --muted:    #8b949e;
+      --mono:     'IBM Plex Mono', monospace;
+      --sans:     'Inter', sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Header ── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 32px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .logo {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .logo span { color: var(--text); }
+
+    #status-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #status-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--err);
+      transition: background 0.4s;
+    }
+    #status-dot.connecting { background: var(--warn); animation: pulse 1.2s infinite; }
+    #status-dot.connected  { background: var(--ok); animation: none; }
+
+    @keyframes pulse {
+      0%,100% { opacity: 1; }
+      50%      { opacity: 0.3; }
+    }
+
+    /* ── Main ── */
+    main {
+      flex: 1;
+      padding: 28px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      max-width: 1100px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    /* ── KPI cards ── */
+    .kpi-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+    }
+    .kpi.temp::before { background: var(--temp); }
+    .kpi.humi::before { background: var(--humi); }
+
+    .kpi-label {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-family: var(--mono);
+      font-size: 42px;
+      font-weight: 600;
+      line-height: 1;
+    }
+    .kpi.temp .kpi-value { color: var(--temp); }
+    .kpi.humi .kpi-value { color: var(--humi); }
+
+    .kpi-unit {
+      font-family: var(--mono);
+      font-size: 14px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .kpi-ts {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    .kpi-topic {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--border);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 6px;
+      align-self: flex-start;
+      margin-top: 4px;
+    }
+
+    /* ── Charts ── */
+    .chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 22px 24px;
+    }
+    .chart-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 18px;
+    }
+    .chart-title {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+    .chart-title.temp { color: var(--temp); }
+    .chart-title.humi { color: var(--humi); }
+
+    .chart-points {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 200px;
+    }
+
+    /* ── Log ── */
+    .log-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+    }
+    .log-header {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    #log {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      max-height: 130px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 2px;
+    }
+    .log-line { line-height: 1.6; }
+    .log-line .ts  { color: var(--border); margin-right: 8px; }
+    .log-line .tag-t { color: var(--temp); }
+    .log-line .tag-h { color: var(--humi); }
+    .log-line .tag-s { color: var(--ok); }
+    .log-line .tag-e { color: var(--err); }
+
+    /* ── Footer ── */
+    footer {
+      text-align: center;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--border);
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 600px) {
+      header { padding: 14px 16px; }
+      main   { padding: 16px; }
+      .kpi-value { font-size: 32px; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">GH / <span>Sensor Dashboard</span></div>
+  <div id="status-badge">
+    <div id="status-dot"></div>
+    <span id="status-text">離線</span>
+  </div>
+</header>
+
+<main>
+
+  <!-- KPI -->
+  <div class="kpi-row">
+    <div class="kpi temp">
+      <div class="kpi-label">溫度 Temperature</div>
+      <div class="kpi-value" id="val-t">--.-</div>
+      <div class="kpi-unit">°C</div>
+      <div class="kpi-topic">GH/Sensor/T</div>
+      <div class="kpi-ts" id="ts-t">尚未接收資料</div>
+    </div>
+    <div class="kpi humi">
+      <div class="kpi-label">濕度 Humidity</div>
+      <div class="kpi-value" id="val-h">--.-</div>
+      <div class="kpi-unit">%RH</div>
+      <div class="kpi-topic">GH/Sensor/H</div>
+      <div class="kpi-ts" id="ts-h">尚未接收資料</div>
+    </div>
+  </div>
+
+  <!-- Temperature Chart -->
+  <div class="chart-card">
+    <div class="chart-header">
+      <div class="chart-title temp">▸ Temperature History</div>
+      <div class="chart-points" id="pts-t">0 筆</div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="chart-t"></canvas>
+    </div>
+  </div>
+
+  <!-- Humidity Chart -->
+  <div class="chart-card">
+    <div class="chart-header">
+      <div class="chart-title humi">▸ Humidity History</div>
+      <div class="chart-points" id="pts-h">0 筆</div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="chart-h"></canvas>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="log-card">
+    <div class="log-header">── Message Log</div>
+    <div id="log"></div>
+  </div>
+
+</main>
+
+<footer>HiveMQ Cloud · dc77ea3c9e464cf5a0b4e22746f3de69.s1.eu.hivemq.cloud:8884 · TLS WebSocket</footer>
+
+<script>
+// ── Config ──────────────────────────────────────────
+const BROKER   = 'wss://dc77ea3c9e464cf5a0b4e22746f3de69.s1.eu.hivemq.cloud:8884/mqtt';
+const USERNAME = 'ghitron';
+const PASSWORD = 'Gh27301325';
+const TOPIC_T  = 'GH/Sensor/T';
+const TOPIC_H  = 'GH/Sensor/H';
+const MAX_PTS  = 30;
+
+// ── State ────────────────────────────────────────────
+const dataT = { labels: [], values: [] };
+const dataH = { labels: [], values: [] };
+
+// ── Chart factory ────────────────────────────────────
+function makeChart(id, color, unit, min, max) {
+  const ctx = document.getElementById(id).getContext('2d');
+  return new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [{
+        data: [],
+        borderColor: color,
+        backgroundColor: color + '18',
+        borderWidth: 2,
+        pointRadius: 3,
+        pointBackgroundColor: color,
+        fill: true,
+        tension: 0.4,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 300 },
+      plugins: { legend: { display: false }, tooltip: {
+        callbacks: { label: ctx => ` ${ctx.parsed.y.toFixed(1)} ${unit}` }
+      }},
+      scales: {
+        x: {
+          ticks: { color: '#555d69', font: { family: 'IBM Plex Mono', size: 10 }, maxTicksLimit: 8 },
+          grid:  { color: '#21262d' }
+        },
+        y: {
+          min, max,
+          ticks: { color: '#555d69', font: { family: 'IBM Plex Mono', size: 10 },
+                   callback: v => v.toFixed(0) + ' ' + unit },
+          grid:  { color: '#21262d' }
+        }
+      }
+    }
+  });
+}
+
+const chartT = makeChart('chart-t', '#ff6b35', '°C',  15, 45);
+const chartH = makeChart('chart-h', '#3b9eff', '%RH', 40, 80);
+
+// ── Helpers ──────────────────────────────────────────
+function now() {
+  return new Date().toLocaleTimeString('zh-TW', { hour12: false });
+}
+
+function addLog(html) {
+  const el = document.getElementById('log');
+  const line = document.createElement('div');
+  line.className = 'log-line';
+  line.innerHTML = `<span class="ts">${now()}</span>${html}`;
+  el.prepend(line);
+  if (el.children.length > 50) el.lastChild.remove();
+}
+
+function push(store, chart, label, val, maxPts) {
+  store.labels.push(label);
+  store.values.push(val);
+  if (store.labels.length > maxPts) {
+    store.labels.shift();
+    store.values.shift();
+  }
+  chart.data.labels   = store.labels;
+  chart.data.datasets[0].data = store.values;
+  chart.update();
+}
+
+// ── Status UI ────────────────────────────────────────
+const dot  = document.getElementById('status-dot');
+const stxt = document.getElementById('status-text');
+function setStatus(s) {
+  dot.className = s;
+  stxt.textContent = s === 'connected' ? '已連線' : s === 'connecting' ? '連線中…' : '離線';
+}
+
+// ── MQTT ─────────────────────────────────────────────
+setStatus('connecting');
+addLog('<span class="tag-s">連線至 HiveMQ Cloud…</span>');
+
+const client = mqtt.connect(BROKER, {
+  username: USERNAME,
+  password: PASSWORD,
+  clientId: 'gh-dashboard-' + Math.random().toString(16).slice(2, 8),
+  clean: true,
+  reconnectPeriod: 5000,
+  keepalive: 30,
+});
+
+client.on('connect', () => {
+  setStatus('connected');
+  addLog('<span class="tag-s">✓ 已連線 – 訂閱 GH/Sensor/#</span>');
+  client.subscribe([TOPIC_T, TOPIC_H], { qos: 0 });
+});
+
+client.on('reconnect', () => {
+  setStatus('connecting');
+  addLog('<span class="tag-e">重新連線中…</span>');
+});
+
+client.on('error', err => {
+  setStatus('');
+  addLog(`<span class="tag-e">✗ 錯誤: ${err.message}</span>`);
+});
+
+client.on('message', (topic, payload) => {
+  const val = parseFloat(payload.toString());
+  if (isNaN(val)) return;
+  const t = now();
+
+  if (topic === TOPIC_T) {
+    document.getElementById('val-t').textContent = val.toFixed(1);
+    document.getElementById('ts-t').textContent  = '更新於 ' + t;
+    document.getElementById('pts-t').textContent = (dataT.labels.length + 1) + ' 筆';
+    push(dataT, chartT, t, val, MAX_PTS);
+    addLog(`<span class="tag-t">T</span>  ${val.toFixed(1)} °C`);
+  } else if (topic === TOPIC_H) {
+    document.getElementById('val-h').textContent = val.toFixed(1);
+    document.getElementById('ts-h').textContent  = '更新於 ' + t;
+    document.getElementById('pts-h').textContent = (dataH.labels.length + 1) + ' 筆';
+    push(dataH, chartH, t, val, MAX_PTS);
+    addLog(`<span class="tag-h">H</span>  ${val.toFixed(1)} %RH`);
+  }
+});
+</script>
+</body>
+</html>
